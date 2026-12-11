@@ -5,6 +5,8 @@
 #include <vector>
 #include <optional>
 #include <cmath>
+#include <cstddef>
+#include <windows.h>
 
 // ID шейдерных программ
 GLuint Quadrilateral_program; // четырехугольник
@@ -12,7 +14,8 @@ GLuint Fan_program;           // веер
 GLuint Pentagon_program;      // правильный пятиугольник
 
 // ID вершинного атрибута
-GLint Attrib_vertex = -1;
+GLint Attrib_vertex = -1;   // локация атрибута "coord"
+GLint Attrib_color = -1;    // локация атрибута "vColor"
 
 // ID Vertex Buffer Object
 GLuint Quadrilateral_VBO = 0;
@@ -20,10 +23,11 @@ GLuint Fan_VBO = 0;
 GLuint Pentagon_VBO = 0;
 
 struct Vertex {
-    GLfloat x;
-    GLfloat y;
+    GLfloat x, y; // Координаты
+    GLfloat r, g, b; // Цвет в формате RGB
 };
 
+/*
 // Вершинный шейдер
 const char* VertexShaderSource = R"(
  #version 330 core
@@ -39,6 +43,30 @@ const char* FragShaderSource = R"(
  out vec4 color;
  void main() {
      color = vec4(0, 1, 0, 1);
+ }
+)";
+*/
+
+// Вершинный шейдер
+const char* VertexShaderSource = R"(
+ #version 330 core
+ in vec2 coord;
+ in vec3 vColor;
+ out vec3 fragColor;
+ void main() {
+     fragColor = vColor;
+     gl_Position = vec4(coord.x/2, coord.y/2, 0.0, 1.0);
+ }
+)";
+
+// Фрагментный шейдер
+// Использует интерполированный цвет, пришедший из вершинного шейдера.
+const char* FragShaderSource = R"(
+ #version 330 core
+ in vec3 fragColor;
+ out vec4 color;
+ void main() {
+     color = vec4(fragColor, 1.0);
  }
 )";
 
@@ -76,17 +104,17 @@ void checkOpenGLerror() {
 }
 
 
-void InitShader(GLuint& Program) {
+void InitShader(GLuint& Program) { // Инициализация шейдера
     GLuint vShader = glCreateShader(GL_VERTEX_SHADER);
     glShaderSource(vShader, 1, &VertexShaderSource, NULL);
     glCompileShader(vShader);
-    std::cout << "vertex shader \n";
+    std::cout << "vertex shader\n";
     ShaderLog(vShader);
 
     GLuint fShader = glCreateShader(GL_FRAGMENT_SHADER);
     glShaderSource(fShader, 1, &FragShaderSource, NULL);
     glCompileShader(fShader);
-    std::cout << "fragment shader \n";
+    std::cout << "fragment shader\n";
     ShaderLog(fShader);
 
     Program = glCreateProgram();
@@ -106,10 +134,11 @@ void InitShader(GLuint& Program) {
         return;
     }
 
-    const char* attr_name = "coord";
-    Attrib_vertex = glGetAttribLocation(Program, attr_name);
-    if (Attrib_vertex == -1) {
-        std::cout << "could not bind attrib " << attr_name << std::endl;
+    // Получаем локации обоих атрибутов
+    Attrib_vertex = glGetAttribLocation(Program, "coord");
+    Attrib_color = glGetAttribLocation(Program, "vColor");
+    if (Attrib_vertex == -1 || Attrib_color == -1) {
+        std::cout << "could not bind attribs coord/vColor\n";
         glDeleteProgram(Program);
         Program = 0;
         return;
@@ -127,8 +156,13 @@ void regularPentagon(GLfloat centerX, GLfloat centerY,
     GLfloat startRad = startAngleDeg * PI / 180.0f;
     for (GLint i = 0; i < N; ++i) {
         GLfloat angle = startRad + i * (2.0f * PI / N);
-        pentagon[i] = { centerX + R * std::cos(angle),
-                        centerY + R * std::sin(angle) };
+        pentagon[i].x = centerX + R * std::cos(angle);
+        pentagon[i].y = centerY + R * std::sin(angle);
+        // Цвет угла — по кругу спектра, чтобы получить градиент по периметру
+        GLfloat t = static_cast<GLfloat>(i) / static_cast<GLfloat>(N);
+        pentagon[i].r = 0.5f + 0.5f * std::cos(2.0f * PI * t);
+        pentagon[i].g = 0.5f + 0.5f * std::cos(2.0f * PI * t + 2.094f);
+        pentagon[i].b = 0.5f + 0.5f * std::cos(2.0f * PI * t + 4.188f);
     }
 }
 
@@ -153,13 +187,23 @@ void Draw(GLuint Program, GLuint VBO, GLenum mode, GLsizei count) {
     if (Program == 0 || VBO == 0) return;
 
     glUseProgram(Program);
-    glEnableVertexAttribArray(Attrib_vertex);
     glBindBuffer(GL_ARRAY_BUFFER, VBO);
+
+    // Атрибут позиции
+    glEnableVertexAttribArray(Attrib_vertex);
     glVertexAttribPointer(Attrib_vertex, 2, GL_FLOAT, GL_FALSE,
-        sizeof(Vertex), (void*)0);
-    glDrawArrays(mode, 0, count);          
-    glBindBuffer(GL_ARRAY_BUFFER, 0);      
+        sizeof(Vertex), (void*)offsetof(Vertex, x));
+
+    // Атрибут цвета
+    glEnableVertexAttribArray(Attrib_color);
+    glVertexAttribPointer(Attrib_color, 3, GL_FLOAT, GL_FALSE,
+        sizeof(Vertex), (void*)offsetof(Vertex, r));
+
+    glDrawArrays(mode, 0, count);
+
+    glDisableVertexAttribArray(Attrib_color);
     glDisableVertexAttribArray(Attrib_vertex);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     glUseProgram(0);
 
     checkOpenGLerror();
@@ -186,9 +230,14 @@ void Release(GLuint& Program, GLuint& VBO) {
 }
 
 int main() {
+    // Для русского вывода
+    SetConsoleCP(CP_UTF8);
+    SetConsoleOutputCP(CP_UTF8);
+
     sf::ContextSettings settings;
     settings.depthBits = 24;
 
+    // Создание окна
     sf::Window window(
         sf::VideoMode({ 600, 600 }),
         "My OpenGL window",
@@ -212,22 +261,24 @@ int main() {
 
     glViewport(0, 0, 600, 600);
 
+    // Четырехугольник: у каждой вершины свой цвет
     Vertex quadrilateral[4] = {
-        { 0.2f, 0.2f },
-        { 1.8f, 0.2f },
-        { 0.2f, 1.8f },
-        { 1.8f, 1.8f }
+        { 0.2f, 0.2f, 1.0f, 0.0f, 0.0f },   // красный
+        { 1.8f, 0.2f, 0.0f, 1.0f, 0.0f },   // зелёный
+        { 0.2f, 1.8f, 0.0f, 0.0f, 1.0f },   // синий
+        { 1.8f, 1.8f, 1.0f, 1.0f, 0.0f }    // жёлтый
     };
 
+    // Веер: цвета задаём по спектру, чтобы градиент шёл вдоль веера.
     Vertex fan[8] = {
-        { 0.0f, -1.9f },
-        { -1.9f, -1.4f },
-        { -1.5f, -0.8f },
-        { -0.8f, -0.3f },
-        { 0.0f, -0.1f },
-        { 0.8f, -0.3f },
-        { 1.5f, -0.8f },
-        { 1.9f, -1.4f }
+        { 0.0f, -1.9f, 1.0f, 0.0f, 0.0f },
+        { -1.9f, -1.4f, 1.0f, 0.5f, 0.0f },
+        { -1.5f, -0.8f, 1.0f, 1.0f, 0.0f },
+        { -0.8f, -0.3f, 0.0f, 1.0f, 0.0f },
+        { 0.0f, -0.1f, 0.0f, 1.0f, 1.0f },
+        { 0.8f, -0.3f, 0.0f, 0.0f, 1.0f },
+        { 1.5f, -0.8f, 0.5f, 0.0f, 1.0f },
+        { 1.9f, -1.4f, 1.0f, 0.0f, 1.0f }
     };
 
     Vertex pentagon[5];
